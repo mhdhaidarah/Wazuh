@@ -1,12 +1,5 @@
 # Install Wazuh
 
-Wazuh 5.0 all-in-one server: Wazuh indexer + Wazuh manager + Wazuh dashboard on one machine, with **nginx** in front of the dashboard (https on 443, http redirects to it).
-
-Wazuh keeps its data in its own indexer (OpenSearch); it has no option for PostgreSQL or MySQL.
-
-**Server:** Ubuntu 24.04 / 26.04 LTS (or RHEL 9 / 10, Amazon Linux 2023), 64-bit.
-**Recommended:** 4 CPU cores, 8 GB RAM, 120 GB disk for up to 25 agents.
-
 ## Option A One Command Install
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mhdhaidarah/Wazuh/main/install-wazuh.sh | sudo bash
