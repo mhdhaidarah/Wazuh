@@ -35,6 +35,94 @@ warn() { echo -e "\033[1;33mWARNING: $*\033[0m"; }
 die()  { echo -e "\033[1;31mERROR: $*\033[0m" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "Please run as root:  sudo bash $0"
+LOG=/var/log/wazuh-easy-install.log
+# ------------------------------------------------------------------ progress (shows the person it is working)
+# Every long step runs in the background with its output in ${LOG}; the screen shows a progress bar (apt) or a
+# spinner with the elapsed time and the step's latest line. A failed step prints the end of the log and stops.
+echo "==== $(date -u +"%F %T UTC")" >> "${LOG}"; chmod 600 "${LOG}"
+TTY_OUT=0; [ -t 2 ] && TTY_OUT=1
+COLS="$(tput cols 2>/dev/null || echo 80)"; [ "${COLS}" -ge 40 ] 2>/dev/null || COLS=80
+_line() { printf '\r\033[K%s' "${1:0:$((COLS - 1))}" >&2; }
+_bar() {   # _bar <percent> <text>
+  local p="$1" w=24 f; [ "${p}" -gt 100 ] && p=100; f=$((p * w / 100))
+  _line "  [$(printf '%*s' "${f}" '' | tr ' ' '#')$(printf '%*s' $((w - f)) '' | tr ' ' '.')] $(printf '%3d' "${p}")%  $2"
+}
+_fail() {  # _fail <label> <exit code>
+  echo >&2; echo -e "\033[1;31m  x ${1} failed (exit ${2}). Last lines of ${LOG}:\033[0m" >&2
+  tail -n 25 "${LOG}" | sed 's/^/    /' >&2
+  die "${1} failed. Full log: ${LOG}"
+}
+_done() { [ ${TTY_OUT} = 1 ] && _line ""; [ ${TTY_OUT} = 1 ] && printf '\r' >&2; echo -e "  \033[1;32mok\033[0m ${1} ($(( SECONDS - $2 ))s)" >&2; }
+_watch() { # _watch <pid> <label> <start>: spinner + elapsed + the newest log line, until <pid> ends
+  local pid="$1" label="$2" t0="$3" i=0 s='|/-\' last=0 tail_line
+  trap 'kill "${pid}" 2>/dev/null; echo >&2; die "Stopped."' INT TERM
+  [ ${TTY_OUT} = 1 ] || echo "  ... ${label}" >&2
+  while kill -0 "${pid}" 2>/dev/null; do
+    if [ ${TTY_OUT} = 1 ]; then
+      tail_line="$(tail -n 1 "${LOG}" 2>/dev/null | tr -d '\r' | tr -s '[:space:]' ' ')"
+      _line "  ${s:i++%4:1} ${label}  ($(( SECONDS - t0 ))s)  ${tail_line}"
+      sleep 0.25
+    else
+      sleep 1; if [ $(( SECONDS - last )) -ge 30 ]; then last=${SECONDS}; echo "  ... still working: ${label} ($(( SECONDS - t0 ))s)" >&2; fi
+    fi
+  done
+  trap - INT TERM
+}
+step() {   # step "<label>" command [args...]   (a shell function works too)
+  local label="$1" t0=${SECONDS} pid rc=0; shift
+  echo "---- ${label}: $*" >> "${LOG}"
+  "$@" < /dev/null >> "${LOG}" 2>&1 &
+  pid=$!
+  _watch "${pid}" "${label}" "${t0}"
+  wait "${pid}" || rc=$?
+  [ ${rc} = 0 ] || _fail "${label}" "${rc}"
+  _done "${label}" "${t0}"
+}
+apt_step() { # apt_step "<label>" <apt-get arguments>: a real progress bar, downloads then installs
+  local label="$1" t0=${SECONDS} pid rc=0 fifo kind pkg pct msg last=-1; shift
+  fifo="$(mktemp -u)"; mkfifo -m 600 "${fifo}"
+  echo "---- ${label}: apt-get $*" >> "${LOG}"
+  DEBIAN_FRONTEND=noninteractive apt-get -y -q -o APT::Status-Fd=3 "$@" < /dev/null 3> "${fifo}" >> "${LOG}" 2>&1 &
+  pid=$!
+  trap 'kill "${pid}" 2>/dev/null; rm -f "${fifo}"; echo >&2; die "Stopped."' INT TERM
+  [ ${TTY_OUT} = 1 ] && _bar 0 "${label}"
+  while IFS=: read -r kind pkg pct msg; do
+    pct="${pct%%.*}"; [[ "${pct}" =~ ^[0-9]+$ ]] || continue
+    case "${kind}" in
+      dlstatus) [ ${TTY_OUT} = 1 ] && _bar "${pct}" "Downloading  ${msg}" ;;
+      pmstatus) [ ${TTY_OUT} = 1 ] && _bar "${pct}" "Installing   ${pkg}" ;;
+      *) continue ;;
+    esac
+    if [ ${TTY_OUT} = 0 ] && [ $(( pct / 25 )) != "${last}" ]; then last=$(( pct / 25 )); echo "  ... ${label}: ${kind%status} ${pct}%" >&2; fi
+  done < "${fifo}"
+  wait "${pid}" || rc=$?
+  trap - INT TERM; rm -f "${fifo}"
+  [ ${rc} = 0 ] || _fail "${label}" "${rc}"
+  _done "${label}" "${t0}"
+}
+fetch() {  # fetch "<label>" <url> <file>: a download with a progress bar
+  local label="$1" url="$2" out="$3"
+  if [ ${TTY_OUT} = 1 ]; then
+    echo "  ${label}" >&2
+    curl -fL --progress-bar --retry 3 -o "${out}" "${url}" || die "Could not download ${url}"
+  else
+    curl -fsSL --retry 3 -o "${out}" "${url}" || die "Could not download ${url}"
+  fi
+}
+wait_until() { # wait_until "<label>" <seconds> command...: retry every 3s up to <seconds>, showing the wait; 0 = ready
+  local label="$1" limit="$2" t0=${SECONDS} i=0 s='|/-\' last=0; shift 2
+  [ ${TTY_OUT} = 1 ] || echo "  ... ${label}" >&2
+  while [ $(( SECONDS - t0 )) -lt "${limit}" ]; do
+    if "$@" >/dev/null 2>&1; then [ ${TTY_OUT} = 1 ] && _line "" && printf '\r' >&2; return 0; fi
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      if [ ${TTY_OUT} = 1 ]; then _line "  ${s:i++%4:1} ${label}  ($(( SECONDS - t0 ))s)"
+      elif [ $(( SECONDS - last )) -ge 30 ]; then last=${SECONDS}; echo "  ... still waiting: ${label} ($(( SECONDS - t0 ))s)" >&2; fi
+      sleep 0.25
+    done
+  done
+  [ ${TTY_OUT} = 1 ] && _line "" && printf '\r' >&2
+  return 1
+}
 
 server_ip() { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}'; }
 
@@ -75,11 +163,11 @@ SUMMARY
 setup_nginx() {
   log "Putting nginx in front of the dashboard"
   export DEBIAN_FRONTEND=noninteractive
-  if command -v apt-get >/dev/null; then apt-get install -y -q nginx >/dev/null; else dnf install -y -q nginx >/dev/null; fi
+  if command -v apt-get >/dev/null; then apt_step "nginx" install nginx; else step "nginx" dnf install -y -q nginx; fi
   # The dashboard moves to 127.0.0.1:${DASH_PORT}; only nginx is reachable from outside.
   sed -i -E "s/^server\.host:.*/server.host: 127.0.0.1/; s/^server\.port:.*/server.port: ${DASH_PORT}/" "${DASH_YML}"
   grep -q "^server.port: ${DASH_PORT}" "${DASH_YML}" || die "Could not move the dashboard to port ${DASH_PORT} in ${DASH_YML}"
-  systemctl restart wazuh-dashboard
+  step "Restarting the dashboard" systemctl restart wazuh-dashboard
   # nginx uses the dashboard's own certificate (self-signed by the Wazuh root CA).
   install -d -m 700 /etc/nginx/ssl
   local crt key
@@ -122,13 +210,9 @@ NGINX
   [ "${conf}" = /etc/nginx/sites-available/wazuh ] && ln -sf "${conf}" /etc/nginx/sites-enabled/wazuh
   nginx -t >/dev/null 2>&1 || { nginx -t; die "nginx configuration test failed"; }
   systemctl enable --now nginx >/dev/null 2>&1; systemctl reload nginx
-  local code=000
-  for _ in $(seq 1 60); do
-    code=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 5 https://127.0.0.1/app/login || true)
-    case "${code}" in 200|302) break ;; esac
-    sleep 5
-  done
-  case "${code}" in 200|302) echo "nginx -> dashboard: OK (HTTP ${code})" ;; *) warn "The dashboard did not answer through nginx yet (HTTP ${code}). Check: systemctl status wazuh-dashboard nginx" ;; esac
+  dash_up() { local c; c=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 5 https://127.0.0.1/app/login || true); [ "${c}" = 200 ] || [ "${c}" = 302 ]; }
+  if wait_until "Waiting for the dashboard to answer" 300 dash_up; then echo "nginx -> dashboard: OK"
+  else warn "The dashboard did not answer through nginx yet. Check: systemctl status wazuh-dashboard nginx"; fi
 }
 
 # Already installed: print the login, change nothing.
@@ -153,17 +237,18 @@ for p in 80 443 1514 1515 1517 9200 55000 ${DASH_PORT}; do
   if ss -ltnH "sport = :${p}" | grep -q .; then die "Port ${p} is already in use on this server. Wazuh needs it free."; fi
 done
 
-command -v curl >/dev/null || { apt-get update -q && apt-get install -y -q curl; }
+command -v curl >/dev/null || { step "Updating the package lists" apt-get update -q; apt_step "curl" install curl; }
 WAZUH_VERSION="${WAZUH_VERSION:-$(latest_version)}"
 INSTALLER_URL="$(installer_url "${WAZUH_VERSION}")"
 log "Downloading the Wazuh ${WAZUH_VERSION} installation assistant"
 mkdir -p "${WORK_DIR}" && cd "${WORK_DIR}"
-curl -fsSL -o wazuh-install.sh "${INSTALLER_URL}" || die "Could not download ${INSTALLER_URL}"
+fetch "wazuh-install.sh" "${INSTALLER_URL}" wazuh-install.sh
 
 log "Installing Wazuh (indexer + manager + dashboard). This takes 5-15 minutes."
+echo "The line under the spinner is the Wazuh assistant's latest step; its full log: /var/log/wazuh-install.log"
 args=(-a -id)
 [ -n "${WAZUH_EXTRA_ADDRESS:-}" ] && args=(-as "${WAZUH_EXTRA_ADDRESS}" "${args[@]}")
-bash ./wazuh-install.sh "${args[@]}" < /dev/null
+step "Wazuh installation assistant" bash ./wazuh-install.sh "${args[@]}"
 
 [ -f "${INDEXER_CRED}" ] || die "The installation did not finish. See /var/log/wazuh-install.log"
 setup_nginx
