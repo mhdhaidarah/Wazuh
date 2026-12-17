@@ -11,13 +11,19 @@
 #
 # Run it again on a server where Wazuh is already installed: it only prints the login again.
 # Options (environment variables):
-#   WAZUH_VERSION=5.0.0        installer version to use
+#   WAZUH_VERSION=5.0.0        install this version (default: the newest Wazuh release)
 #   WAZUH_EXTRA_ADDRESS=x.x.x  extra IP/DNS name agents use to reach this server (public IP, FQDN)
 set -euo pipefail
 
-WAZUH_VERSION="${WAZUH_VERSION:-5.0.0}"
-WAZUH_MAJOR="${WAZUH_VERSION%%.*}"
-INSTALLER_URL="https://packages.wazuh.com/production/${WAZUH_MAJOR}.x/installation-assistant/wazuh-install-${WAZUH_VERSION}.sh"
+FALLBACK_VERSION="5.0.0"   # used only when the newest release cannot be found
+installer_url() { echo "https://packages.wazuh.com/production/${1%%.*}.x/installation-assistant/wazuh-install-${1}.sh"; }
+latest_version() {
+  # Wazuh's newest release on GitHub (pre-releases are never "latest"), kept only if its installer is published.
+  local v
+  v="$(curl -fsSL --max-time 15 https://api.github.com/repos/wazuh/wazuh/releases/latest 2>/dev/null \
+       | sed -nE 's/.*"tag_name": *"v?([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' | head -1)"
+  if [ -n "${v}" ] && curl -fsI --max-time 15 "$(installer_url "${v}")" >/dev/null 2>&1; then echo "${v}"; else echo "${FALLBACK_VERSION}"; fi
+}
 WORK_DIR="/root/wazuh-install"
 CRED_FILE="/root/wazuh-credentials.txt"
 INDEXER_CRED="/etc/wazuh-indexer/export/credentials.env"
@@ -136,7 +142,7 @@ log "Checking the system"
 . /etc/os-release
 case "${ID}:${VERSION_ID}" in
   ubuntu:24.04|ubuntu:26.04|rhel:9*|rhel:10*|amzn:2023) echo "OS: ${PRETTY_NAME} - supported" ;;
-  *) die "${PRETTY_NAME} is not supported by Wazuh ${WAZUH_VERSION}. Use Ubuntu 24.04 / 26.04, RHEL 9 / 10 or Amazon Linux 2023." ;;
+  *) die "${PRETTY_NAME} is not supported by Wazuh. Use Ubuntu 24.04 / 26.04, RHEL 9 / 10 or Amazon Linux 2023." ;;
 esac
 case "$(uname -m)" in x86_64|aarch64) ;; *) die "Only 64-bit x86_64 or ARM64 is supported." ;; esac
 cores=$(nproc); ram_mb=$(free -m | awk 'NR==2{print $2}'); disk_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
@@ -147,9 +153,11 @@ for p in 80 443 1514 1515 1517 9200 55000 ${DASH_PORT}; do
   if ss -ltnH "sport = :${p}" | grep -q .; then die "Port ${p} is already in use on this server. Wazuh needs it free."; fi
 done
 
+command -v curl >/dev/null || { apt-get update -q && apt-get install -y -q curl; }
+WAZUH_VERSION="${WAZUH_VERSION:-$(latest_version)}"
+INSTALLER_URL="$(installer_url "${WAZUH_VERSION}")"
 log "Downloading the Wazuh ${WAZUH_VERSION} installation assistant"
 mkdir -p "${WORK_DIR}" && cd "${WORK_DIR}"
-command -v curl >/dev/null || { apt-get update -q && apt-get install -y -q curl; }
 curl -fsSL -o wazuh-install.sh "${INSTALLER_URL}" || die "Could not download ${INSTALLER_URL}"
 
 log "Installing Wazuh (indexer + manager + dashboard). This takes 5-15 minutes."

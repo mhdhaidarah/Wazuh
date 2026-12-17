@@ -2,6 +2,8 @@
 # Remove Wazuh (indexer, manager, dashboard) and ALL its data and configuration from this server.
 #   curl -fsSL https://raw.githubusercontent.com/mhdhaidarah/Wazuh/main/uninstall-wazuh.sh | sudo bash
 set -euo pipefail
+# The installer of the version that is installed (wazuh-manager's package version), else 5.0.0.
+WAZUH_VERSION="${WAZUH_VERSION:-$(dpkg-query -W -f='${Version}' wazuh-manager 2>/dev/null | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')}"
 WAZUH_VERSION="${WAZUH_VERSION:-5.0.0}"
 WAZUH_MAJOR="${WAZUH_VERSION%%.*}"
 [ "$(id -u)" -eq 0 ] || { echo "Please run as root: sudo bash $0" >&2; exit 1; }

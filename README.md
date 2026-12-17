@@ -11,6 +11,11 @@ At the end it prints the dashboard address, the user `admin` and its password, a
 sudo cat /root/wazuh-credentials.txt
 ```
 
+### Install a specific Wazuh version (default: the newest release)
+```bash
+curl -fsSL https://raw.githubusercontent.com/mhdhaidarah/Wazuh/main/install-wazuh.sh | sudo WAZUH_VERSION=5.0.0 bash
+```
+
 ### Agents reach the server on another address (public IP or DNS name)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mhdhaidarah/Wazuh/main/install-wazuh.sh | sudo WAZUH_EXTRA_ADDRESS=wazuh.example.com bash
@@ -30,6 +35,7 @@ sudo apt install -y curl
 ```
 
 ### Download the Wazuh installation assistant
+The newest version is at https://github.com/wazuh/wazuh/releases (5.0.0 below: change it if there is a newer one).
 ```bash
 cd ~
 curl -sO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.0.sh
