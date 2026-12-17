@@ -38,7 +38,7 @@ die()  { echo -e "\033[1;31mERROR: $*\033[0m" >&2; exit 1; }
 LOG=/var/log/wazuh-easy-install.log
 # ------------------------------------------------------------------ progress (shows the person it is working)
 # Every long step runs in the background with its output in ${LOG}; the screen shows a progress bar (apt) or a
-# spinner with the elapsed time and the step's latest line. A failed step prints the end of the log and stops.
+# spinner with the elapsed time (and, for steps that report progress, each progress line in full). A failed step prints the end of the log and stops.
 echo "==== $(date -u +"%F %T UTC")" >> "${LOG}"; chmod 600 "${LOG}"
 TTY_OUT=0; [ -t 2 ] && TTY_OUT=1
 # The real width of the person's terminal, followed on resize. Only bash's own checkwinsize is used: under
@@ -57,22 +57,31 @@ _fail() {  # _fail <label> <exit code>
   die "${1} failed. Full log: ${LOG}"
 }
 _done() { [ ${TTY_OUT} = 1 ] && _line ""; [ ${TTY_OUT} = 1 ] && printf '\r' >&2; echo -e "  \033[1;32mok\033[0m ${1} ($(( SECONDS - $2 ))s)" >&2; }
-_watch() { # _watch <pid> <label> <start>: spinner + elapsed + the newest log line, until <pid> ends
-  local pid="$1" label="$2" t0="$3" i=0 s='|/-\' last=0 tail_line
+_watch() { # _watch <pid> <label> <start>: spinner + elapsed time until <pid> ends. With STEP_SHOW=<regex> set,
+           # every new log line that matches is printed in full above the spinner (nothing is cut).
+  local pid="$1" label="$2" t0="$3" i=0 s='|/-\' last=0 seen
+  seen="$(wc -l < "${LOG}")"
+  _show_new() {
+    local n; n="$(wc -l < "${LOG}")"
+    [ "${n}" -gt "${seen}" ] || return 0
+    [ ${TTY_OUT} = 1 ] && _line ""
+    sed -n "$((seen + 1)),${n}p" "${LOG}" | tr -d '\r' | grep -E "${STEP_SHOW}" \
+      | sed -E 's#^[0-9]{2}/[0-9]{2}/[0-9]{4} ##; s#^#    #' >&2 || true
+    seen="${n}"
+  }
   trap 'kill "${pid}" 2>/dev/null; echo >&2; die "Stopped."' INT TERM
   [ ${TTY_OUT} = 1 ] || echo "  ... ${label}" >&2
   while kill -0 "${pid}" 2>/dev/null; do
+    [ -n "${STEP_SHOW:-}" ] && _show_new
     if [ ${TTY_OUT} = 1 ]; then
-      # The newest log line, without the date/time and INFO: prefix the Wazuh assistant (and others) put first.
-      tail_line="$(tail -n 1 "${LOG}" 2>/dev/null | tr -d '\r' | tr -s '[:space:]' ' ' \
-                   | sed -E 's#^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9:]{8} ##; s#^(INFO|DEBUG): ##')"
       (( i % 8 )) || _cols
-      _line "  ${s:i++%4:1} ${label}  ($(( SECONDS - t0 ))s)  ${tail_line}"
+      _line "  ${s:i++%4:1} ${label}  ($(( SECONDS - t0 ))s)"
       sleep 0.25
     else
       sleep 1; if [ $(( SECONDS - last )) -ge 30 ]; then last=${SECONDS}; echo "  ... still working: ${label} ($(( SECONDS - t0 ))s)" >&2; fi
     fi
   done
+  [ -n "${STEP_SHOW:-}" ] && _show_new
   trap - INT TERM
 }
 step() {   # step "<label>" command [args...]   (a shell function works too)
@@ -225,6 +234,9 @@ NGINX
 # Already installed: print the login, change nothing.
 if [ -f "${INDEXER_CRED}" ] && systemctl is-active --quiet wazuh-dashboard 2>/dev/null; then
   log "Wazuh is already installed on this server"
+  WAZUH_VERSION="$( { dpkg-query -W -f='${Version}' wazuh-manager 2>/dev/null || rpm -q --qf '%{VERSION}' wazuh-manager 2>/dev/null; } \
+                    | sed -nE 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -1)"
+  WAZUH_VERSION="${WAZUH_VERSION:-installed}"
   print_login
   exit 0
 fi
@@ -252,10 +264,10 @@ mkdir -p "${WORK_DIR}" && cd "${WORK_DIR}"
 fetch "wazuh-install.sh" "${INSTALLER_URL}" wazuh-install.sh
 
 log "Installing Wazuh (indexer + manager + dashboard). This takes 5-15 minutes."
-echo "The line under the spinner is the Wazuh assistant's latest step; its full log: /var/log/wazuh-install.log"
+echo "Each step of the Wazuh assistant is shown below as it happens; full log: /var/log/wazuh-install.log"
 args=(-a -id)
 [ -n "${WAZUH_EXTRA_ADDRESS:-}" ] && args=(-as "${WAZUH_EXTRA_ADDRESS}" "${args[@]}")
-step "Wazuh installation assistant" bash ./wazuh-install.sh "${args[@]}"
+STEP_SHOW='INFO:|WARNING:|ERROR:' step "Wazuh installation assistant" bash ./wazuh-install.sh "${args[@]}"
 
 [ -f "${INDEXER_CRED}" ] || die "The installation did not finish. See /var/log/wazuh-install.log"
 setup_nginx
