@@ -159,7 +159,7 @@ In the dashboard: **Agents management** -> **Groups** -> open the group (`defaul
 <agent_config os="Linux">
   <syscheck>
     <disabled>no</disabled>
-    <!-- user files -->
+    <!-- user files (Ubuntu Desktop only; servers have none, Wazuh just skips them) -->
     <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/Desktop</directories>
     <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/Downloads</directories>
     <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/Documents</directories>
@@ -178,8 +178,6 @@ In the dashboard: **Agents management** -> **Groups** -> open the group (`defaul
     <!-- files that change all the time on their own -->
     <ignore>/etc/mtab</ignore>
     <ignore>/etc/resolv.conf</ignore>
-    <ignore>/etc/hosts.deny</ignore>
-    <ignore>/etc/adjtime</ignore>
     <ignore type="sregex">.log$|.swp$</ignore>
   </syscheck>
 </agent_config>
