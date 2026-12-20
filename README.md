@@ -140,8 +140,9 @@ In the dashboard: **Agents management** -> **Deploy new agent**, choose the OS, 
 ## Monitor Desktop, Documents and Downloads (every agent, from one place)
 Put the folders in the **group** configuration, not on each endpoint: every agent in the group gets it automatically (within a few minutes, no restart by hand).
 
-In the dashboard: **Agents management** -> **Groups** -> open the group (`default` = every agent, or **Add new group** and assign the agents to it) -> **Files** -> `agent.conf` -> **Edit**. Remove everything in it and paste:
+In the dashboard: **Agents management** -> **Groups** -> open the group (`default` = every agent, or **Add new group** and assign the agents to it) -> **Files** -> `agent.conf` -> **Edit**. Remove everything in it and paste the block for your agents (both blocks if the group has Windows and Ubuntu agents).
 
+### Windows
 ```xml
 <agent_config os="Windows">
   <syscheck>
@@ -151,18 +152,39 @@ In the dashboard: **Agents management** -> **Groups** -> open the group (`defaul
     <directories check_all="yes" realtime="yes" report_changes="yes">C:\Users\*\Documents</directories>
   </syscheck>
 </agent_config>
+```
 
+### Ubuntu
+```xml
 <agent_config os="Linux">
   <syscheck>
     <disabled>no</disabled>
+    <!-- user files -->
     <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/Desktop</directories>
     <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/Downloads</directories>
     <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/Documents</directories>
-    <directories check_all="yes" realtime="yes" report_changes="yes">/root/Desktop,/root/Downloads,/root/Documents</directories>
+    <!-- SSH keys: a new authorized key = a new way in -->
+    <directories check_all="yes" realtime="yes" report_changes="yes">/root/.ssh</directories>
+    <directories check_all="yes" realtime="yes" report_changes="yes">/home/*/.ssh</directories>
+    <!-- system settings: users, passwords, sudo, ssh, cron, services -->
+    <directories check_all="yes" realtime="yes" report_changes="yes">/etc</directories>
+    <directories check_all="yes" realtime="yes" report_changes="yes">/var/spool/cron</directories>
+    <!-- programs: a changed binary = possible rootkit/backdoor -->
+    <directories check_all="yes" realtime="yes">/usr/bin</directories>
+    <directories check_all="yes" realtime="yes">/usr/sbin</directories>
+    <directories check_all="yes" realtime="yes">/usr/local/bin</directories>
+    <directories check_all="yes" realtime="yes">/usr/local/sbin</directories>
+    <directories check_all="yes">/boot</directories>
+    <!-- files that change all the time on their own -->
+    <ignore>/etc/mtab</ignore>
+    <ignore>/etc/resolv.conf</ignore>
+    <ignore>/etc/hosts.deny</ignore>
+    <ignore>/etc/adjtime</ignore>
+    <ignore type="sregex">.log$|.swp$</ignore>
   </syscheck>
 </agent_config>
 ```
-**Save**. Each block applies only to agents of that OS; the `*` covers every user profile, including users created later.
+**Save**. Each block applies only to agents of that OS; the `*` covers every user profile, including users created later. Programs are watched without `report_changes` (binaries have no readable diff); `/boot` is checked at the scheduled scan only.
 
 | Option | Meaning |
 |---|---|
